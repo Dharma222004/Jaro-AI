@@ -18,65 +18,130 @@ export interface ExtractionParams {
   context: ConversationContext;
 }
 
-export async function extractAndStoreMemories(params: ExtractionParams): Promise<void> {
+export interface ExtractedMemoryPackage {
+  candidates: ReturnType<typeof buildMemoryCandidates>;
+  episode?: {
+    id: string;
+    conversationId: string;
+    eventType: 'company_research' | 'investment_decision' | 'document_analysis' | 'user_preference' | 'project_decision' | 'tool_execution' | 'stock_comparison' | 'portfolio_analysis' | 'error' | 'task_completion';
+    title: string;
+    summary: string;
+    entities: string[];
+    documentIds: string[];
+    outcome: 'success' | 'failure' | 'partial' | 'pending';
+    importance: number;
+    confidence: number;
+    eventTimestamp: string;
+  };
+  longTerm?: {
+    id: string;
+    category: 'semantic' | 'procedural' | 'preference' | 'project';
+    title: string;
+    value: string;
+    summary: string;
+    sourceType: string;
+    confidence: number;
+    importance: number;
+  };
+}
+
+export function buildExtractedMemoryPackage(params: Omit<ExtractionParams, 'identity'>): ExtractedMemoryPackage {
+  const { query, response, conversationId, sourceMessageId, classification, context } = params;
+  const candidates = buildMemoryCandidates({ query, conversationId, sourceMessageId, classification, context });
+  const now = new Date().toISOString();
+
+  let episode: ExtractedMemoryPackage['episode'];
+  if (classification && shouldCreateRichEpisode(classification.intent)) {
+    const companies = context.activeCompanies.slice(0, 4);
+    const entities = companies.map((c) => c.ticker);
+    episode = {
+      id: `ep_${crypto.randomUUID()}`,
+      conversationId,
+      eventType: mapIntentToEventType(classification.intent),
+      title: generateEpisodeTitle(query, companies),
+      summary: generateEpisodeSummary(query, response, companies, classification),
+      entities,
+      documentIds: [],
+      outcome: 'success',
+      importance: classification.intent === 'investment_decision' ? 0.9 : 0.65,
+      confidence: classification.confidence,
+      eventTimestamp: now,
+    };
+  }
+
+  let longTerm: ExtractedMemoryPackage['longTerm'];
+  if (hasExplicitSaveIntent(query)) {
+    const lower = query.toLowerCase();
+    const isProject = /jaro ai|project|architecture|implementation|deployment|bug|module|feature/.test(lower);
+    const isProcedural = /format|report style|citation|table|structure|how to|workflow/.test(lower);
+    const category = isProject ? 'project' : isProcedural ? 'procedural' : 'preference';
+    const value = stripSaveCommand(query);
+    if (value && value.length >= 10) {
+      longTerm = {
+        id: `ltm_${crypto.randomUUID()}`,
+        category,
+        title: value.slice(0, 100),
+        value: value.slice(0, 2000),
+        summary: `${value.slice(0, 100)}: ${value.slice(0, 200)}`,
+        sourceType: 'user_explicit',
+        confidence: 1.0,
+        importance: 0.9,
+      };
+    }
+  }
+
+  return { candidates, episode, longTerm };
+}
+
+export async function extractAndStoreMemories(params: ExtractionParams): Promise<ExtractedMemoryPackage> {
   const { identity, query, conversationId, sourceMessageId, classification, context } = params;
-  
+  const pkg = buildExtractedMemoryPackage({
+    query,
+    response: params.response,
+    conversationId,
+    sourceMessageId,
+    classification,
+    context,
+  });
+
   try {
-    // 1. Build and store working/episodic/semantic candidates (existing logic)
-    const candidates = buildMemoryCandidates({ query, conversationId, sourceMessageId, classification, context });
-    await Promise.allSettled(candidates.map(c => createOrUpdateMemory(identity, c)));
+    await Promise.allSettled(pkg.candidates.map((c) => createOrUpdateMemory(identity, c)));
 
-    // 2. Create rich episodic event for meaningful intents
-    if (classification && shouldCreateRichEpisode(classification.intent)) {
-      const companies = context.activeCompanies.slice(0, 4);
-      const entities = companies.map(c => c.ticker);
+    if (pkg.episode) {
       await createEpisode(identity, {
-        conversationId,
-        eventType: mapIntentToEventType(classification.intent),
-        title: generateEpisodeTitle(query, companies),
-        summary: generateEpisodeSummary(query, params.response, companies, classification),
-        entities,
+        conversationId: pkg.episode.conversationId,
+        eventType: pkg.episode.eventType,
+        title: pkg.episode.title,
+        summary: pkg.episode.summary,
+        entities: pkg.episode.entities,
         sourceMessageId,
-        outcome: 'success',
-        importance: classification.intent === 'investment_decision' ? 0.9 : 0.65,
-        confidence: classification.confidence,
+        outcome: pkg.episode.outcome,
+        importance: pkg.episode.importance,
+        confidence: pkg.episode.confidence,
         metadata: {
-          intent: classification.intent,
-          sector: classification.sector,
+          intent: classification?.intent,
+          sector: classification?.sector,
           horizon: context.investorProfile?.horizon,
-          queryTimestamp: new Date().toISOString(),
+          queryTimestamp: pkg.episode.eventTimestamp,
         },
-      }).catch(() => {}); // Non-fatal
+      }).catch(() => {});
     }
 
-    // 3. Extract explicit preference/project memories
-    if (hasExplicitSaveIntent(query)) {
-      await extractExplicitMemory(identity, query, context, conversationId).catch(() => {});
+    if (pkg.longTerm) {
+      await upsertLongTermMemory(identity, {
+        category: pkg.longTerm.category,
+        title: pkg.longTerm.title,
+        value: pkg.longTerm.value,
+        sourceType: 'user_explicit',
+        sourceRef: conversationId,
+        confidence: pkg.longTerm.confidence,
+        importance: pkg.longTerm.importance,
+      }).catch(() => {});
     }
-    
   } catch (err) {
     console.warn('[memory/extraction] Non-fatal extraction error:', err instanceof Error ? err.message : err);
   }
-}
-
-async function extractExplicitMemory(identity: string, query: string, context: ConversationContext, conversationId: string): Promise<void> {
-  const lower = query.toLowerCase();
-  const isProject = /jaro ai|project|architecture|implementation|deployment|bug|module|feature/.test(lower);
-  const isProcedural = /format|report style|citation|table|structure|how to|workflow/.test(lower);
-  const category = isProject ? 'project' : isProcedural ? 'procedural' : 'preference';
-  
-  const value = stripSaveCommand(query);
-  if (!value || value.length < 10) return;
-  
-  await upsertLongTermMemory(identity, {
-    category,
-    title: value.slice(0, 100),
-    value: value.slice(0, 2000),
-    sourceType: 'user_explicit',
-    sourceRef: conversationId,
-    confidence: 1.0,
-    importance: 0.9,
-  });
+  return pkg;
 }
 
 function shouldCreateRichEpisode(intent: string): boolean {

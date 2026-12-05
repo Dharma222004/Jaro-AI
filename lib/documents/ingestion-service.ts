@@ -10,7 +10,10 @@ import { memoryOwnerKey } from '@/lib/memory/identity';
 import { ensurePathWithinDirectory, sanitizeStorageFilename } from '@/lib/security/input-guard';
 import { recordSecurityAudit } from '@/lib/security/audit-logger';
 
-const DOCS_BASE_DIR = process.env.DOCS_STORAGE_DIR ?? path.join(process.cwd(), 'data', 'documents');
+import os from 'node:os';
+
+const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+const DOCS_BASE_DIR = process.env.DOCS_STORAGE_DIR ?? (isServerless ? path.join(os.tmpdir(), 'jaro-documents') : path.join(process.cwd(), 'data', 'documents'));
 
 export interface IngestionResult {
   documentId: string;
@@ -19,6 +22,30 @@ export interface IngestionResult {
   pageCount: number;
   warnings: string[];
   errors: string[];
+  documentRecord?: {
+    id: string;
+    title: string;
+    fileName: string;
+    fileType: string;
+    fileSize?: number | null;
+    documentCategory: string;
+    reportingPeriod?: string | null;
+    ingestionStatus: string;
+    pageCount?: number | null;
+    chunkCount?: number | null;
+    version: number;
+    createdAt: string;
+  };
+  parsedChunks?: Array<{
+    id: string;
+    documentId: string;
+    documentTitle: string;
+    chunkIndex: number;
+    content: string;
+    contentType: string;
+    pageNumber?: number | null;
+    sectionTitle?: string | null;
+  }>;
 }
 
 export async function ingestDocument(identity: string, params: {
@@ -54,23 +81,32 @@ export async function ingestDocument(identity: string, params: {
   const storageKey = ensurePathWithinDirectory(ownerDir, path.join(ownerDir, `${Date.now()}_${safeFileName}`));
   writeFileSync(storageKey, fileBuffer);
 
-  // Create document record
-  const docRecord = await createDocumentRecord(identity, {
-    title: params.title ?? safeFileName,
-    fileName: safeFileName,
-    fileType: params.fileType,
-    fileSize: params.fileSize ?? fileBuffer.byteLength,
-    sourceUrl: params.sourceUrl,
-    companyId: params.companyId,
-    documentCategory: params.documentCategory,
-    publicationDate: params.publicationDate,
-    reportingPeriod: params.reportingPeriod,
-    reportingBasis: params.reportingBasis,
-    storageKey,
-    contentHash,
-  });
-
-  await updateDocumentStatus(identity, docRecord.id, 'processing');
+  // Create document record (tolerate serverless DB unavailability; return local chunks regardless)
+  const fallbackId = `doc_${crypto.randomUUID()}`;
+  const docTitle = params.title ?? safeFileName;
+  let docRecordId = fallbackId;
+  let docCreatedAt = new Date().toISOString();
+  try {
+    const docRecord = await createDocumentRecord(identity, {
+      title: docTitle,
+      fileName: safeFileName,
+      fileType: params.fileType,
+      fileSize: params.fileSize ?? fileBuffer.byteLength,
+      sourceUrl: params.sourceUrl,
+      companyId: params.companyId,
+      documentCategory: params.documentCategory,
+      publicationDate: params.publicationDate,
+      reportingPeriod: params.reportingPeriod,
+      reportingBasis: params.reportingBasis,
+      storageKey,
+      contentHash,
+    });
+    docRecordId = docRecord.id;
+    docCreatedAt = docRecord.createdAt;
+    await updateDocumentStatus(identity, docRecordId, 'processing');
+  } catch {
+    // Non-fatal on ephemeral serverless DB
+  }
 
   // Parse document
   let parsed;
@@ -79,8 +115,8 @@ export async function ingestDocument(identity: string, params: {
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Parse error';
     errors.push(msg);
-    await updateDocumentStatus(identity, docRecord.id, 'failed', { ingestionError: msg });
-    return { documentId: docRecord.id, status: 'failed', chunkCount: 0, pageCount: 0, warnings: [], errors };
+    await updateDocumentStatus(identity, docRecordId, 'failed', { ingestionError: msg }).catch(() => {});
+    return { documentId: docRecordId, status: 'failed', chunkCount: 0, pageCount: 0, warnings: [], errors };
   }
 
   // Chunk document
@@ -97,28 +133,57 @@ export async function ingestDocument(identity: string, params: {
     })
   );
 
-  // Save chunks
-  await saveDocumentChunks(docRecord.id, ownerKey, chunksWithEmbeddings);
-  await updateDocumentStatus(identity, docRecord.id, 'indexed', {
-    pageCount: parsed.metadata.pageCount ?? parsed.pages.length,
-    chunkCount: chunksWithEmbeddings.length,
-  });
+  // Save chunks best-effort
+  const pageCount = parsed.metadata.pageCount ?? parsed.pages.length;
+  try {
+    await saveDocumentChunks(docRecordId, ownerKey, chunksWithEmbeddings);
+    await updateDocumentStatus(identity, docRecordId, 'indexed', {
+      pageCount,
+      chunkCount: chunksWithEmbeddings.length,
+    });
+  } catch {
+    // Non-fatal: client persists returned parsedChunks in IndexedDB
+  }
 
   await recordSecurityAudit({
     ownerKey,
     eventType: 'memory_change',
     action: 'document_ingest',
-    resource: docRecord.id,
+    resource: docRecordId,
     status: errors.length ? 'error' : 'success',
     metadata: { fileName: safeFileName, chunkCount: chunksWithEmbeddings.length },
-  });
+  }).catch(() => {});
 
   return {
-    documentId: docRecord.id,
+    documentId: docRecordId,
     status: errors.length ? 'partial' : 'indexed',
     chunkCount: chunksWithEmbeddings.length,
-    pageCount: parsed.metadata.pageCount ?? parsed.pages.length,
+    pageCount,
     warnings: parsed.warnings,
     errors,
+    documentRecord: {
+      id: docRecordId,
+      title: docTitle,
+      fileName: safeFileName,
+      fileType: params.fileType,
+      fileSize: params.fileSize ?? fileBuffer.byteLength,
+      documentCategory: params.documentCategory ?? 'general',
+      reportingPeriod: params.reportingPeriod ?? null,
+      ingestionStatus: 'indexed',
+      pageCount,
+      chunkCount: chunksWithEmbeddings.length,
+      version: 1,
+      createdAt: docCreatedAt,
+    },
+    parsedChunks: chunksWithEmbeddings.slice(0, 300).map((c) => ({
+      id: `${docRecordId}_c_${c.chunkIndex}`,
+      documentId: docRecordId,
+      documentTitle: docTitle,
+      chunkIndex: c.chunkIndex,
+      content: c.content.slice(0, 4000),
+      contentType: c.contentType,
+      pageNumber: c.pageNumber ?? null,
+      sectionTitle: c.sectionTitle ?? null,
+    })),
   };
 }

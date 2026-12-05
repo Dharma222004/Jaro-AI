@@ -1,19 +1,46 @@
 'use client';
 
 import { useState } from 'react';
-import { Activity, AlertTriangle, ArrowUpRight, Building2, Crosshair, Gauge, Scale, ShieldAlert, Target } from 'lucide-react';
+import { Activity, AlertTriangle, ArrowUpRight, Bookmark, BookmarkCheck, Building2, Crosshair, Gauge, Scale, ShieldAlert, Target } from 'lucide-react';
 import type { ExplainableScore, InvestmentDecisionResult } from '@/types/decision';
 import { TechnicalChart } from './TechnicalChart';
 import { JaroMark } from '@/components/brand/JaroLogo';
+import { addLocalWatchlistItem } from '@/lib/local-db/store';
+import { ensureSignedSession, memoryAuthorization } from '@/lib/memory/client';
 
 export function InvestmentDecisionCard({ result }: { result: InvestmentDecisionResult }) {
   const [horizonTab, setHorizonTab] = useState<'SWING' | 'POSITION'>('SWING');
+  const [watchlisted, setWatchlisted] = useState(false);
   const range = result.week52.high - result.week52.low;
   const position = range > 0 ? Math.max(0, Math.min(100, (result.currentPrice - result.week52.low) / range * 100)) : 50;
   const strategy = result.systematic?.selected;
 
   const q = result.qtvt;
   const currentPlan = q ? (horizonTab === 'POSITION' ? q.positionPlan : q.swingPlan) : null;
+
+  const handleSaveWatchlist = async () => {
+    const ticker = result.company?.ticker || result.technical?.primary?.instrument?.trading_symbol;
+    const name = result.company?.name || result.technical?.primary?.instrument?.name || ticker;
+    const exchange = result.company?.exchange || result.technical?.primary?.instrument?.exchange || 'NSE';
+    if (!ticker) return;
+    await addLocalWatchlistItem({ name: name || ticker, ticker, exchange });
+    setWatchlisted(true);
+    const token = await ensureSignedSession().catch(() => '');
+    if (token) {
+      await fetch('/api/watchlist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...memoryAuthorization(token) },
+        body: JSON.stringify({
+          company: {
+            name: name || ticker,
+            ticker,
+            exchange: exchange === 'BSE' ? 'BSE' : 'NSE',
+            sector: result.company?.sector,
+          },
+        }),
+      }).catch(() => null);
+    }
+  };
 
   return (
     <div className="decision-artifact">
@@ -39,6 +66,23 @@ export function InvestmentDecisionCard({ result }: { result: InvestmentDecisionR
               {result.company?.isin && (
                 <span className="decision-sector-pill">ISIN: {result.company.isin}</span>
               )}
+              <button
+                type="button"
+                onClick={() => void handleSaveWatchlist()}
+                className="decision-sector-pill"
+                style={{
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.3rem',
+                  borderColor: watchlisted ? 'var(--positive)' : 'var(--accent)',
+                  color: watchlisted ? 'var(--positive)' : 'var(--text-accent)',
+                }}
+                title="Save to device watchlist"
+              >
+                {watchlisted ? <BookmarkCheck size={12} /> : <Bookmark size={12} />}
+                <span>{watchlisted ? 'Saved to Watchlist' : 'Add to Watchlist'}</span>
+              </button>
             </div>
           </div>
           <div className="decision-badge-wrap">

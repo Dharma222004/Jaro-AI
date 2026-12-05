@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Search, RefreshCw, Filter, Bot, NotebookTabs } from 'lucide-react';
-import { getMemoryIdentity, memoryAuthorization } from '@/lib/memory/client';
+import { ensureSignedSession, getMemoryIdentity, memoryAuthorization } from '@/lib/memory/client';
+import { searchLocalMemoryAndJournal } from '@/lib/local-db/store';
 import type { MemoryType } from '@/types/memory';
 
 const TYPES: MemoryType[] = ['working', 'episodic', 'semantic', 'procedural', 'profile', 'project'];
@@ -36,7 +37,15 @@ export default function MemorySearchPage() {
     setLoading(true);
     setError(null);
     try {
-      const identity = getMemoryIdentity();
+      const localResults = await searchLocalMemoryAndJournal({
+        query,
+        types: types.length ? types : undefined,
+        includeJournal,
+        limit: 20,
+      });
+      setResults(localResults);
+
+      const identity = await ensureSignedSession().catch(() => getMemoryIdentity());
       const params = new URLSearchParams({ q: query, limit: '20' });
       types.forEach((t) => params.append('types', t));
       if (includeJournal) params.append('includeJournal', '1');
@@ -44,16 +53,18 @@ export default function MemorySearchPage() {
       const response = await fetch(`/api/memory/search?${params}`, {
         headers: memoryAuthorization(identity),
         cache: 'no-store',
-      });
+      }).catch(() => null);
 
-      if (!response.ok) {
-        const err = await response.json();
-        setError(err.error || 'Search failed.');
-        return;
+      if (response && response.ok) {
+        const data = await response.json();
+        const serverResults = Array.isArray(data.results) ? (data.results as SearchResult[]) : [];
+        const byId = new Map<string, SearchResult>();
+        localResults.forEach((r) => byId.set(r.id, r));
+        serverResults.forEach((r) => {
+          if (!byId.has(r.id)) byId.set(r.id, r);
+        });
+        setResults([...byId.values()].sort((a, b) => b.relevance - a.relevance).slice(0, 20));
       }
-
-      const data = await response.json();
-      setResults(Array.isArray(data.results) ? data.results : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Search failed.');
     } finally {

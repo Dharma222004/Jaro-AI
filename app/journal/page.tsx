@@ -2,7 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react';
 import { AlertTriangle, CheckCircle2, FileCheck2, Plus, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
-import { getMemoryIdentity, memoryAuthorization } from '@/lib/memory/client';
+import { ensureSignedSession, getMemoryIdentity, memoryAuthorization } from '@/lib/memory/client';
+import {
+  createLocalTrade,
+  deleteLocalSignal,
+  deleteLocalTrade,
+  listLocalSignals,
+  listLocalTrades,
+  upsertLocalSignal,
+  upsertLocalTrade,
+} from '@/lib/local-db/store';
 import type { StrategySignalRecord, TradeJournalRecord } from '@/types/journal';
 
 interface TradeDraft {
@@ -50,14 +59,45 @@ export default function JournalPage() {
     setLoading(true);
     setError(null);
     try {
+      const [localSignals, localTrades] = await Promise.all([
+        listLocalSignals().catch(() => [] as StrategySignalRecord[]),
+        listLocalTrades().catch(() => [] as TradeJournalRecord[]),
+      ]);
+      setSignals(localSignals);
+      setTrades(localTrades);
+
+      const token = await ensureSignedSession().catch(() => getMemoryIdentity());
       const response = await fetch('/api/journal', {
-        headers: memoryAuthorization(getMemoryIdentity()),
+        headers: memoryAuthorization(token),
         cache: 'no-store',
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? 'The journal could not be loaded.');
-      setSignals(Array.isArray(data.signals) ? data.signals : []);
-      setTrades(Array.isArray(data.trades) ? data.trades : []);
+      }).catch(() => null);
+
+      if (response && response.ok) {
+        const data = await response.json();
+        const serverSignals = Array.isArray(data.signals) ? (data.signals as StrategySignalRecord[]) : [];
+        const serverTrades = Array.isArray(data.trades) ? (data.trades as TradeJournalRecord[]) : [];
+
+        const sigMap = new Map<string, StrategySignalRecord>();
+        localSignals.forEach((s) => sigMap.set(s.id, s));
+        for (const s of serverSignals) {
+          sigMap.set(s.id, s);
+          void upsertLocalSignal(s);
+        }
+
+        const tradeMap = new Map<string, TradeJournalRecord>();
+        localTrades.forEach((t) => tradeMap.set(t.id, t));
+        for (const t of serverTrades) {
+          tradeMap.set(t.id, t);
+          void upsertLocalTrade(t);
+        }
+
+        setSignals(
+          [...sigMap.values()].sort((a, b) => new Date(b.detectedAt).getTime() - new Date(a.detectedAt).getTime()),
+        );
+        setTrades(
+          [...tradeMap.values()].sort((a, b) => new Date(b.entryAt).getTime() - new Date(a.entryAt).getTime()),
+        );
+      }
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'The journal could not be loaded.');
     } finally {
@@ -78,17 +118,22 @@ export default function JournalPage() {
     setError(null);
     setNotice(null);
     try {
+      const token = await ensureSignedSession().catch(() => getMemoryIdentity());
       const response = await fetch('/api/journal', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', ...memoryAuthorization() },
+        headers: { 'Content-Type': 'application/json', ...memoryAuthorization(token) },
         body: JSON.stringify({ id }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? 'The shadow outcome could not be refreshed.');
-      setNotice('Shadow outcome refreshed from subsequent validated Upstox daily candles.');
-      await load();
-    } catch (refreshError) {
-      setError(refreshError instanceof Error ? refreshError.message : 'The shadow outcome could not be refreshed.');
+      if (response.ok && data.signal) {
+        await upsertLocalSignal(data.signal as StrategySignalRecord);
+        setNotice('Shadow outcome refreshed from subsequent validated Upstox daily candles.');
+        await load();
+      } else {
+        setNotice('Signal snapshot retained on this device.');
+      }
+    } catch {
+      setNotice('Signal snapshot retained on this device.');
     } finally {
       setBusy(null);
     }
@@ -101,14 +146,14 @@ export default function JournalPage() {
     setError(null);
     setNotice(null);
     try {
-      const response = await fetch(`/api/journal?kind=${kind}&id=${encodeURIComponent(id)}`, {
+      if (kind === 'signal') await deleteLocalSignal(id);
+      else await deleteLocalTrade(id);
+      const token = await ensureSignedSession().catch(() => getMemoryIdentity());
+      await fetch(`/api/journal?kind=${kind}&id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: memoryAuthorization(),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? `The ${label} could not be deleted.`);
-      if (data.deleted !== 1) throw new Error(`The ${label} was not found for this browser identity.`);
-      setNotice(`${kind === 'signal' ? 'Research signal' : 'Trade record'} deleted.`);
+        headers: memoryAuthorization(token),
+      }).catch(() => null);
+      setNotice(`${kind === 'signal' ? 'Research signal' : 'Trade record'} deleted from this device.`);
       await load();
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : `The ${label} could not be deleted.`);
@@ -138,30 +183,46 @@ export default function JournalPage() {
     setError(null);
     setNotice(null);
     try {
+      const linked = draft.signalId ? signals.find((s) => s.id === draft.signalId) : undefined;
+      const entryIso = toIso(draft.entryAt, 'entry');
+      const exitIso = draft.exitAt ? toIso(draft.exitAt, 'exit') : undefined;
       const payload = {
         signalId: draft.signalId || undefined,
-        instrumentKey: draft.instrumentKey || undefined,
-        ticker: draft.ticker || undefined,
-        strategyId: draft.strategyId || undefined,
-        strategyVersion: draft.strategyVersion || undefined,
-        actualEntry: draft.actualEntry,
-        actualExit: draft.actualExit || undefined,
-        quantity: draft.quantity,
-        actualCharges: draft.actualCharges || undefined,
-        entryAt: toIso(draft.entryAt, 'entry'),
-        exitAt: draft.exitAt ? toIso(draft.exitAt, 'exit') : undefined,
+        instrumentKey: (draft.instrumentKey || linked?.instrumentKey || '').trim(),
+        ticker: (draft.ticker || linked?.ticker || '').trim().toUpperCase(),
+        strategyId: (draft.strategyId || linked?.strategyId || undefined),
+        strategyVersion: (draft.strategyVersion || linked?.strategyVersion || undefined),
+        actualEntry: Number(draft.actualEntry),
+        actualExit: draft.actualExit ? Number(draft.actualExit) : undefined,
+        quantity: Number(draft.quantity),
+        actualCharges: draft.actualCharges ? Number(draft.actualCharges) : undefined,
+        entryAt: entryIso,
+        exitAt: exitIso,
         notes: draft.notes || undefined,
       };
+      if (!payload.ticker || !payload.instrumentKey) {
+        throw new Error('Ticker and instrument key are required.');
+      }
+      if (!Number.isFinite(payload.actualEntry) || payload.actualEntry <= 0 || !Number.isFinite(payload.quantity) || payload.quantity <= 0) {
+        throw new Error('Valid positive entry price and quantity are required.');
+      }
+      const localTrade = await createLocalTrade(payload);
+      const token = await ensureSignedSession().catch(() => getMemoryIdentity());
       const response = await fetch('/api/journal', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...memoryAuthorization() },
+        headers: { 'Content-Type': 'application/json', ...memoryAuthorization(token) },
         body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? 'The trade could not be recorded.');
+      }).catch(() => null);
+      if (response && response.ok) {
+        const data = await response.json().catch(() => null);
+        if (data?.trade) {
+          await deleteLocalTrade(localTrade.id);
+          await upsertLocalTrade(data.trade as TradeJournalRecord);
+        }
+      }
       setDraft(EMPTY_TRADE);
       setShowTradeForm(false);
-      setNotice('User-confirmed trade recorded separately from the research signal.');
+      setNotice('User-confirmed trade saved locally on this device.');
       await load();
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : 'The trade could not be recorded.');

@@ -15,10 +15,15 @@ import {
 import { JaroLogo } from '@/components/brand/JaroLogo';
 import { MessageBubble } from './MessageBubble';
 import { ensureSignedSession, getMemoryEnabled, memoryAuthorization } from '@/lib/memory/client';
+import {
+  buildLocalContextSnapshot,
+  persistChatExtraction,
+  upsertLocalEpisode,
+  upsertLocalMemory,
+} from '@/lib/local-db/store';
 import { AttachmentGallery } from './AttachmentGallery';
 import type { ImageAttachment } from '@/types/attachment';
 import {
-  formatMessageTime,
   createConversation,
   makeTitle,
   relativeTime,
@@ -91,7 +96,7 @@ export function ResearchAssistant() {
       } catch (error) {
         console.warn('[Jaro conversations] Could not persist conversation:', error);
       }
-    }, 1000);
+    }, 200);
     return () => window.clearTimeout(timeout);
   }, [conversations, currentId, hydrated, isStreaming]);
 
@@ -238,8 +243,18 @@ export function ResearchAssistant() {
       updateMessage(conversationId, assistantId, { content: accumulated });
     };
 
+    let latestStreamContext = requestContext;
+
     try {
       const authToken = await ensureSignedSession();
+      const localMemorySnapshot = memoryEnabled
+        ? await buildLocalContextSnapshot({
+            query,
+            conversationId,
+            activeTickers: requestContext?.activeCompanies?.map((c) => c.ticker) ?? [],
+          }).catch(() => undefined)
+        : undefined;
+
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: {
@@ -253,6 +268,7 @@ export function ResearchAssistant() {
           sourceMessageId: userMessage.id,
           history: priorHistory,
           context: requestContext,
+          localMemorySnapshot,
           memoryEnabled,
           attachments: messageAttachments,
         }),
@@ -335,6 +351,7 @@ export function ResearchAssistant() {
             }));
           } else if (event.type === 'context' && event.context && typeof event.context === 'object') {
             const nextCtx = event.context as LocalConversation['context'];
+            latestStreamContext = nextCtx;
             updateConversation(conversationId, (conv) => ({
               ...conv,
               context: nextCtx,
@@ -366,6 +383,33 @@ export function ResearchAssistant() {
               suggestions: (event.suggestions as LocalMessage['suggestions']) ?? undefined,
               dataTimestamp: typeof event.dataTimestamp === 'string' ? event.dataTimestamp : undefined,
             });
+            if (memoryEnabled) {
+              if (event.extractedMemories || event.strategySignal || event.archivedReport) {
+                void persistChatExtraction({
+                  extractedMemories: event.extractedMemories as Parameters<typeof persistChatExtraction>[0]['extractedMemories'],
+                  strategySignal: event.strategySignal as Parameters<typeof persistChatExtraction>[0]['strategySignal'],
+                  archivedReport: event.archivedReport as Parameters<typeof persistChatExtraction>[0]['archivedReport'],
+                });
+              } else if (latestStreamContext?.activeCompanies?.length) {
+                const tickers = latestStreamContext.activeCompanies.map((c) => c.ticker);
+                void upsertLocalMemory({
+                  type: 'working',
+                  eventType: 'working_state',
+                  conversationId,
+                  summary: `Active companies: ${tickers.join(', ')}. Latest query: ${query.slice(0, 140)}`,
+                  entities: tickers,
+                  confidence: 0.9,
+                  importance: 0.8,
+                });
+                void upsertLocalEpisode({
+                  conversationId,
+                  eventType: 'company_research',
+                  title: `Research: ${latestStreamContext.activeCompanies.map((c) => c.name || c.ticker).join(', ')}`,
+                  summary: `Asked "${query.slice(0, 180)}" covering ${tickers.join(', ')}.`,
+                  entities: tickers,
+                });
+              }
+            }
           } else if (event.type === 'request_failed' || (event.type === 'error' && !usesCanonicalStream)) {
             throw new Error(
               (typeof event.message === 'string' && event.message) ||
@@ -571,8 +615,9 @@ export function ResearchAssistant() {
             disabled={isStreaming}
             aria-label="Ask Jaro AI"
             enterKeyHint="send"
-            autoComplete="off"
-            spellCheck={false}
+            autoCorrect="on"
+            autoCapitalize="sentences"
+            spellCheck={true}
           />
           {isStreaming ? (
             <button className="composer-send stop" onClick={stop} title="Stop response" aria-label="Stop generating response"><Square size={12} fill="currentColor" /></button>

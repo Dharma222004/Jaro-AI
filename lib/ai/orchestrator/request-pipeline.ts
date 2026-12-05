@@ -7,6 +7,43 @@ import { assessPromptInjection, sanitizeUserMessage } from '@/lib/security/input
 import { recordSecurityAudit } from '@/lib/security/audit-logger';
 import type { ConversationContext, ConversationHistoryMessage } from '@/types/conversation';
 
+export interface LocalMemorySnapshotInput {
+  workingMemories: Array<{
+    id: string;
+    type: string;
+    eventType?: string;
+    summary: string;
+    entities: string[];
+    confidence: number;
+    importance: number;
+    updatedAt: string;
+  }>;
+  episodicMemories: Array<{
+    id: string;
+    eventType: string;
+    title: string;
+    summary: string;
+    entities: string[];
+    eventTimestamp: string;
+  }>;
+  longTermMemories: Array<{
+    id: string;
+    category: string;
+    title: string;
+    value: string;
+  }>;
+  documentPassages: Array<{
+    documentId: string;
+    documentTitle: string;
+    chunkIndex: number;
+    content: string;
+    pageNumber?: number | null;
+    sectionTitle?: string | null;
+    score: number;
+  }>;
+  watchlistTickers: string[];
+}
+
 export interface ValidatedChatRequest {
   requestId: string;
   messageId: string;
@@ -15,6 +52,7 @@ export interface ValidatedChatRequest {
   query: string;
   history: ConversationHistoryMessage[];
   context: ConversationContext;
+  localMemorySnapshot?: LocalMemorySnapshotInput;
   memoryEnabled: boolean;
   auth: AuthContext;
   injectionFlagged: boolean;
@@ -124,12 +162,75 @@ export async function validateAndPrepareRequest(request: NextRequest): Promise<R
       query: injection.sanitized,
       history,
       context: sanitizeContext(body.context),
+      localMemorySnapshot: memoryEnabled ? sanitizeLocalMemorySnapshot(body.localMemorySnapshot) : undefined,
       memoryEnabled,
       auth,
       injectionFlagged: injection.flagged,
       injectionReasons: injection.reasons,
     },
   };
+}
+
+function sanitizeLocalMemorySnapshot(value: unknown): LocalMemorySnapshotInput | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  const workingMemories = Array.isArray(raw.workingMemories)
+    ? raw.workingMemories
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).summary === 'string'))
+        .slice(0, 10)
+        .map((item) => ({
+          id: typeof item.id === 'string' ? item.id.slice(0, 80) : crypto.randomUUID(),
+          type: typeof item.type === 'string' ? item.type.slice(0, 30) : 'working',
+          eventType: typeof item.eventType === 'string' ? item.eventType.slice(0, 50) : undefined,
+          summary: assessPromptInjection(String(item.summary).slice(0, 1000), 'user').sanitized,
+          entities: Array.isArray(item.entities) ? item.entities.filter((e): e is string => typeof e === 'string').slice(0, 10) : [],
+          confidence: typeof item.confidence === 'number' ? item.confidence : 0.8,
+          importance: typeof item.importance === 'number' ? item.importance : 0.6,
+          updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt.slice(0, 40) : new Date().toISOString(),
+        }))
+    : [];
+  const episodicMemories = Array.isArray(raw.episodicMemories)
+    ? raw.episodicMemories
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).summary === 'string'))
+        .slice(0, 8)
+        .map((item) => ({
+          id: typeof item.id === 'string' ? item.id.slice(0, 80) : crypto.randomUUID(),
+          eventType: typeof item.eventType === 'string' ? item.eventType.slice(0, 50) : 'company_research',
+          title: typeof item.title === 'string' ? item.title.slice(0, 140) : 'Past event',
+          summary: assessPromptInjection(String(item.summary).slice(0, 800), 'user').sanitized,
+          entities: Array.isArray(item.entities) ? item.entities.filter((e): e is string => typeof e === 'string').slice(0, 10) : [],
+          eventTimestamp: typeof item.eventTimestamp === 'string' ? item.eventTimestamp.slice(0, 40) : new Date().toISOString(),
+        }))
+    : [];
+  const longTermMemories = Array.isArray(raw.longTermMemories)
+    ? raw.longTermMemories
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).value === 'string'))
+        .slice(0, 10)
+        .map((item) => ({
+          id: typeof item.id === 'string' ? item.id.slice(0, 80) : crypto.randomUUID(),
+          category: typeof item.category === 'string' ? item.category.slice(0, 30) : 'preference',
+          title: typeof item.title === 'string' ? item.title.slice(0, 120) : 'Preference',
+          value: assessPromptInjection(String(item.value).slice(0, 1000), 'user').sanitized,
+        }))
+    : [];
+  const documentPassages = Array.isArray(raw.documentPassages)
+    ? raw.documentPassages
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).content === 'string'))
+        .slice(0, 6)
+        .map((item) => ({
+          documentId: typeof item.documentId === 'string' ? item.documentId.slice(0, 80) : 'local_doc',
+          documentTitle: typeof item.documentTitle === 'string' ? item.documentTitle.slice(0, 160) : 'Local Document',
+          chunkIndex: typeof item.chunkIndex === 'number' ? item.chunkIndex : 0,
+          content: assessPromptInjection(String(item.content).slice(0, 2000), 'user').sanitized,
+          pageNumber: typeof item.pageNumber === 'number' ? item.pageNumber : null,
+          sectionTitle: typeof item.sectionTitle === 'string' ? item.sectionTitle.slice(0, 120) : null,
+          score: typeof item.score === 'number' ? item.score : 0.5,
+        }))
+    : [];
+  const watchlistTickers = Array.isArray(raw.watchlistTickers)
+    ? raw.watchlistTickers.filter((t): t is string => typeof t === 'string').slice(0, 20).map((t) => t.slice(0, 40))
+    : [];
+  return { workingMemories, episodicMemories, longTermMemories, documentPassages, watchlistTickers };
 }
 
 export function sanitizeContext(value: unknown): ConversationContext {

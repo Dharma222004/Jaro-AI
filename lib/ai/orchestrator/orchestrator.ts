@@ -9,8 +9,8 @@ import { runConversationalResearch } from '@/lib/research/conversational-orchest
 import { evaluateResearchSources } from '@/lib/research/evaluation';
 import { applyMemoryHints } from '@/lib/memory/policy';
 import { appendMessage, upsertConversation } from '@/lib/memory/conversation-store';
-import { extractAndStoreMemories } from '@/lib/memory/extraction';
-import { recordStrategySignal } from '@/lib/strategy/journal';
+import { buildExtractedMemoryPackage, extractAndStoreMemories, type ExtractedMemoryPackage } from '@/lib/memory/extraction';
+import { buildStrategySignalDraft, recordStrategySignal } from '@/lib/strategy/journal';
 import { recordSecurityAudit } from '@/lib/security/audit-logger';
 import { safePublicError } from '@/lib/security/redactor';
 import { formatIstDateTime } from '@/lib/validation/financial-accuracy';
@@ -72,6 +72,7 @@ export async function executeChatOrchestration(params: {
       query: req.query,
       clientHistory: req.history,
       clientContext: req.context,
+      localMemorySnapshot: req.localMemorySnapshot,
       memoryEnabled: req.memoryEnabled,
     });
 
@@ -273,7 +274,37 @@ export async function executeChatOrchestration(params: {
       limitations: validation.warnings,
     });
 
-    // 6. Conversation Persistence & Memory Extraction (strictly user-isolated)
+    // 6. Conversation Persistence & Memory Extraction (strictly user-isolated + returned to device DB)
+    let extractedMemories: ExtractedMemoryPackage | undefined = req.memoryEnabled
+      ? buildExtractedMemoryPackage({
+          query: req.query,
+          response: validation.sanitizedText.slice(0, 1500),
+          conversationId: req.conversationId,
+          sourceMessageId: req.sourceMessageId ?? req.messageId,
+          classification,
+          context: latestContext,
+        })
+      : undefined;
+
+    let persistedSignal = latestArtifact?.kind === 'investment_decision'
+      ? buildStrategySignalDraft(req.auth.identity ?? 'local_user', latestArtifact.result)
+      : null;
+
+    const activeReport = activePrimary ? latestContext.reports?.[activePrimary.ticker] : undefined;
+    const archivedReport = activePrimary && activeReport
+      ? {
+          id: `rep_${activePrimary.ticker}_${req.requestId.slice(0, 8)}`,
+          companyName: activePrimary.name,
+          ticker: activePrimary.ticker,
+          exchange: activePrimary.exchange,
+          query: req.query,
+          status: 'completed',
+          createdAt: new Date().toISOString(),
+          report: activeReport,
+          sources: latestSources,
+        }
+      : null;
+
     if (req.auth.authenticated && req.auth.identity) {
       try {
         const entityTickers = latestContext.activeCompanies.map((c) => c.ticker);
@@ -302,7 +333,7 @@ export async function executeChatOrchestration(params: {
         }).catch(() => {});
 
         if (req.memoryEnabled) {
-          await extractAndStoreMemories({
+          extractedMemories = await extractAndStoreMemories({
             identity: req.auth.identity,
             query: req.query,
             response: validation.sanitizedText.slice(0, 1500),
@@ -314,7 +345,7 @@ export async function executeChatOrchestration(params: {
         }
 
         if (latestArtifact?.kind === 'investment_decision') {
-          await recordStrategySignal(req.auth.identity, latestArtifact.result).catch(() => null);
+          persistedSignal = await recordStrategySignal(req.auth.identity, latestArtifact.result).catch(() => persistedSignal);
         }
       } catch (persistErr) {
         console.warn('[orchestrator] Non-fatal persistence error:', safePublicError(persistErr));
@@ -335,6 +366,9 @@ export async function executeChatOrchestration(params: {
       suggestions: latestSuggestions,
       responseEnvelope,
       validationWarnings: validation.warnings,
+      extractedMemories,
+      strategySignal: persistedSignal,
+      archivedReport,
     });
   } catch (error) {
     if ((error as Error)?.name === 'AbortError' || signal?.aborted) {

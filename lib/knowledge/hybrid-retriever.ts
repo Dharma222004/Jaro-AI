@@ -19,9 +19,40 @@ export async function retrieveFinancialKnowledge(params: {
   tickers?: string[];
   companyId?: string;
   topK?: number;
+  localDocumentPassages?: Array<{
+    documentId: string;
+    documentTitle: string;
+    chunkIndex: number;
+    content: string;
+    pageNumber?: number | null;
+    sectionTitle?: string | null;
+    score?: number;
+  }>;
 }): Promise<HybridKnowledgeResult> {
   const docs: FinancialKnowledgeDocument[] = [];
   const retrievalTimestamp = new Date().toISOString();
+
+  // 0. Client-local IndexedDB document passages (device-local RAG fallback)
+  if (params.localDocumentPassages?.length) {
+    for (const chunk of params.localDocumentPassages.slice(0, 6)) {
+      docs.push({
+        id: `local_doc_${chunk.documentId}_${chunk.chunkIndex}`,
+        title: chunk.documentTitle,
+        content: chunk.content,
+        ticker: params.tickers?.[0] ?? null,
+        sourceProvider: 'user_document_kb_local',
+        documentType: 'research',
+        publicationDate: null,
+        retrievalTimestamp,
+        reportingPeriod: null,
+        sourceUrl: null,
+        authority: 'high',
+        pageNumber: chunk.pageNumber ?? null,
+        sectionTitle: chunk.sectionTitle ?? null,
+        rawScore: chunk.score ?? 0.65,
+      });
+    }
+  }
 
   // 1. Authenticated user-uploaded RAG documents (strictly owner-isolated)
   if (params.identity) {

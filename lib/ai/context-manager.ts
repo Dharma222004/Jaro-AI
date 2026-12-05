@@ -13,7 +13,8 @@ import {
 import { orchestrateMemoryRetrieval, type RetrievalContext } from '@/lib/memory/orchestrator';
 import { retrieveFinancialKnowledge, type HybridKnowledgeResult } from '@/lib/knowledge/hybrid-retriever';
 import type { ConversationContext, ConversationHistoryMessage } from '@/types/conversation';
-import type { RetrievedMemory } from '@/types/memory';
+import type { MemoryType, RetrievedMemory } from '@/types/memory';
+import type { LocalMemorySnapshotInput } from './orchestrator/request-pipeline';
 
 export interface ContextLayerBudget {
   maxContextTokens: number;
@@ -51,6 +52,7 @@ export async function buildManagedContext(params: {
   query: string;
   clientHistory: ConversationHistoryMessage[];
   clientContext: ConversationContext;
+  localMemorySnapshot?: LocalMemorySnapshotInput;
   maxContextTokens?: number;
   memoryEnabled: boolean;
 }): Promise<ManagedContextResult> {
@@ -173,12 +175,97 @@ export async function buildManagedContext(params: {
     }
   }
 
+  // Merge device-local memories (IndexedDB/localStorage snapshot from browser/APK)
+  if (params.memoryEnabled && params.localMemorySnapshot) {
+    const snap = params.localMemorySnapshot;
+    const seenSummaries = new Set(retrievedMemories.map((m) => m.summary));
+    const localRecords: RetrievedMemory[] = [];
+
+    for (const wm of snap.workingMemories) {
+      if (seenSummaries.has(wm.summary)) continue;
+      seenSummaries.add(wm.summary);
+      localRecords.push({
+        id: wm.id,
+        type: (wm.type as MemoryType) || 'working',
+        eventType: wm.eventType ?? 'working_state',
+        conversationId: params.conversationId,
+        summary: wm.summary,
+        entities: wm.entities,
+        confidence: wm.confidence,
+        importance: wm.importance,
+        active: true,
+        createdAt: wm.updatedAt,
+        updatedAt: wm.updatedAt,
+        relevance: 0.8,
+        recency: 0.95,
+      });
+    }
+
+    for (const ep of snap.episodicMemories) {
+      const epSummary = `[Past ${ep.eventType} — ${new Date(ep.eventTimestamp).toLocaleDateString('en-IN')}] ${ep.summary}`;
+      if (seenSummaries.has(epSummary) || seenSummaries.has(ep.summary)) continue;
+      seenSummaries.add(epSummary);
+      localRecords.push({
+        id: ep.id,
+        type: 'episodic',
+        eventType: ep.eventType,
+        conversationId: params.conversationId,
+        summary: epSummary,
+        entities: ep.entities,
+        confidence: 0.88,
+        importance: 0.78,
+        active: true,
+        createdAt: ep.eventTimestamp,
+        updatedAt: ep.eventTimestamp,
+        relevance: 0.75,
+        recency: 0.85,
+      });
+    }
+
+    for (const ltm of snap.longTermMemories) {
+      const prefSummary = `[Preference/Fact] ${ltm.title}: ${ltm.value}`;
+      if (seenSummaries.has(prefSummary)) continue;
+      seenSummaries.add(prefSummary);
+      localRecords.push({
+        id: ltm.id,
+        type: (ltm.category as MemoryType) || 'preference',
+        eventType: 'long_term_fact',
+        summary: prefSummary,
+        entities: [],
+        confidence: 0.95,
+        importance: 0.9,
+        active: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        relevance: 0.85,
+        recency: 1.0,
+      });
+    }
+
+    retrievedMemories = [...retrievedMemories, ...localRecords].slice(0, 14);
+
+    const extraPrefLines: string[] = [];
+    for (const ltm of snap.longTermMemories.slice(0, 6)) {
+      const line = `- ${ltm.title}: ${ltm.value}`;
+      if (!longTermPreferencesText.includes(ltm.value.slice(0, 60))) {
+        extraPrefLines.push(line);
+      }
+    }
+    if (snap.watchlistTickers.length > 0) {
+      extraPrefLines.push(`- User Watchlist: ${snap.watchlistTickers.slice(0, 12).join(', ')}`);
+    }
+    if (extraPrefLines.length > 0) {
+      longTermPreferencesText = [longTermPreferencesText, ...extraPrefLines].filter(Boolean).join('\n');
+    }
+  }
+
   // Layer C: Financial Knowledge Retrieval (Hybrid RAG)
   const knowledgeResult = await retrieveFinancialKnowledge({
     identity: params.memoryEnabled ? params.identity : null,
     query: params.query,
     tickers: activeEntities,
     topK: 6,
+    localDocumentPassages: params.memoryEnabled ? params.localMemorySnapshot?.documentPassages : undefined,
   }).catch(
     (): HybridKnowledgeResult => ({ passages: [], periodNotice: null, formattedEvidence: '' }),
   );

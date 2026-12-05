@@ -27,6 +27,7 @@ import type {
 import { formatDate, formatNumber } from '@/lib/formatting/numbers';
 import { LiveMarketPanel } from './LiveMarketPanel';
 import { ensureSignedSession, memoryAuthorization } from '@/lib/memory/client';
+import { addLocalWatchlistItem } from '@/lib/local-db/store';
 
 interface ReportViewProps {
   report: ResearchReport;
@@ -58,21 +59,28 @@ export function ReportView({
   const handleAddToWatchlist = async () => {
     setIsAddingToWatchlist(true);
     try {
-      const token = await ensureSignedSession();
-      const res = await fetch('/api/watchlist', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...memoryAuthorization(token) },
-        body: JSON.stringify({
-          company: {
-            name: report.company.name,
-            ticker: report.company.ticker,
-            exchange: report.company.exchange,
-            sector: report.company.sector,
-            industry: report.company.industry,
-          },
-        }),
+      await addLocalWatchlistItem({
+        name: report.company.name,
+        ticker: report.company.ticker,
+        exchange: report.company.exchange,
       });
-      if (res.ok) setInWatchlist(true);
+      setInWatchlist(true);
+      const token = await ensureSignedSession().catch(() => '');
+      if (token) {
+        await fetch('/api/watchlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...memoryAuthorization(token) },
+          body: JSON.stringify({
+            company: {
+              name: report.company.name,
+              ticker: report.company.ticker,
+              exchange: report.company.exchange,
+              sector: report.company.sector,
+              industry: report.company.industry,
+            },
+          }),
+        }).catch(() => null);
+      }
     } catch {
       /* ignore */
     } finally {

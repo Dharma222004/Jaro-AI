@@ -14,7 +14,7 @@ export class JournalInputError extends Error {
   }
 }
 
-export async function recordStrategySignal(identity: string, result: InvestmentDecisionResult) {
+export function buildStrategySignalDraft(identity: string, result: InvestmentDecisionResult): StrategySignalRecord | null {
   const strategy = result.systematic?.selected;
   if (!strategy) return null;
   const ownerKey = memoryOwnerKey(identity);
@@ -24,7 +24,7 @@ export async function recordStrategySignal(identity: string, result: InvestmentD
   const shadowTrackable = ['ENTRY_AVAILABLE', 'WAIT_FOR_CONFIRMATION'].includes(strategy.status)
     && shadowBlockingGates.length === 0
     && Boolean(strategy.entry && strategy.stop && strategy.targets.length);
-  const setup = {
+  const setup: StrategySignalSetup = {
     status: strategy.status,
     releaseStatus: strategy.releaseStatus,
     rulesQualified: strategy.rulesQualified,
@@ -39,36 +39,64 @@ export async function recordStrategySignal(identity: string, result: InvestmentD
     expiry: strategy.entry?.expiry ?? null,
     maximumHoldingBars: STRATEGY_CONFIGS[strategy.strategyId].maximumHoldingBars,
   };
-  const snapshot = {
+  const snapshot: StrategySignalSnapshot = {
     currentPrice: result.currentPrice,
     marketDataStatus: result.marketDataStatus,
     instrument: result.technical.primary.instrument,
     timeframe: result.technical.primary.timeframe,
     lastCandleAt: result.technical.primary.lastCandleAt,
-    validation: result.technical.primary.validation,
+    validation: result.technical.primary.validation as unknown as Record<string, unknown>,
     marketRegime: strategy.marketRegime,
     sectorStrength: strategy.sectorStrength,
     stockStrength: strategy.stockStrength,
   };
-  const record = await prisma.strategySignal.upsert({
-    where: { signalKey },
-    create: {
-      signalKey, ownerKey, instrumentKey: result.technical.primary.instrument.instrument_key,
-      ticker: result.company.ticker, exchange: result.company.exchange,
-      strategyId: strategy.strategyId, strategyVersion: strategy.strategyVersion,
-      decisionStatus: strategy.status, mode: 'shadow', marketTimestamp: new Date(result.marketTimestamp),
-      detectedAt: new Date(strategy.detectedAt), setupJson: JSON.stringify(setup), snapshotJson: JSON.stringify(snapshot),
-      outcomeStatus: shadowTrackable ? 'pending' : 'rejected',
-      outcomeJson: shadowTrackable ? null : JSON.stringify({
-        reason: 'No hypothetical entry was tracked because the original research scenario was not executable under the shadow-monitoring policy.',
-        decisionStatus: strategy.status,
-        blockingGates: shadowBlockingGates.map((gate) => ({ id: gate.id, status: gate.status, reason: gate.reason })),
-      }),
-      closedAt: shadowTrackable ? null : new Date(strategy.detectedAt),
+  return {
+    id: `sig_${signalKey.slice(0, 20)}`,
+    instrumentKey: result.technical.primary.instrument.instrument_key,
+    ticker: result.company.ticker,
+    exchange: result.company.exchange,
+    strategyId: strategy.strategyId,
+    strategyVersion: strategy.strategyVersion,
+    decisionStatus: strategy.status,
+    mode: 'shadow',
+    marketTimestamp: result.marketTimestamp,
+    detectedAt: strategy.detectedAt,
+    setup,
+    snapshot,
+    outcomeStatus: shadowTrackable ? 'pending' : 'rejected',
+    outcome: shadowTrackable ? null : {
+      reason: 'No hypothetical entry was tracked because the original research scenario was not executable under the shadow-monitoring policy.',
+      decisionStatus: strategy.status,
+      blockingGates: shadowBlockingGates.map((gate) => ({ id: gate.id, status: gate.status, reason: gate.reason })),
     },
-    update: {},
-  });
-  return toSignal(record);
+    closedAt: shadowTrackable ? null : strategy.detectedAt,
+  };
+}
+
+export async function recordStrategySignal(identity: string, result: InvestmentDecisionResult): Promise<StrategySignalRecord | null> {
+  const draft = buildStrategySignalDraft(identity, result);
+  if (!draft) return null;
+  const ownerKey = memoryOwnerKey(identity);
+  const signalKey = createHash('sha256').update(`${ownerKey}:${draft.exchange}:${draft.ticker}:${draft.strategyVersion}:${draft.marketTimestamp}`).digest('hex');
+  try {
+    const record = await prisma.strategySignal.upsert({
+      where: { signalKey },
+      create: {
+        signalKey, ownerKey, instrumentKey: draft.instrumentKey,
+        ticker: draft.ticker, exchange: draft.exchange,
+        strategyId: draft.strategyId, strategyVersion: draft.strategyVersion,
+        decisionStatus: draft.decisionStatus, mode: 'shadow', marketTimestamp: new Date(draft.marketTimestamp),
+        detectedAt: new Date(draft.detectedAt), setupJson: JSON.stringify(draft.setup), snapshotJson: JSON.stringify(draft.snapshot),
+        outcomeStatus: draft.outcomeStatus,
+        outcomeJson: draft.outcome ? JSON.stringify(draft.outcome) : null,
+        closedAt: draft.closedAt ? new Date(draft.closedAt) : null,
+      },
+      update: {},
+    });
+    return toSignal(record);
+  } catch {
+    return draft;
+  }
 }
 
 export async function listStrategySignals(identity: string, limit = 100) {

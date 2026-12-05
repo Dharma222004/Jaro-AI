@@ -23,6 +23,7 @@ import type {
   ScreenerSpec,
 } from '@/types/screener';
 import { ensureSignedSession } from '@/lib/memory/client';
+import { addLocalWatchlistItem } from '@/lib/local-db/store';
 import { buildScreenerCsv } from '@/lib/screener/export-service';
 
 interface StockScreenerResultProps {
@@ -173,23 +174,32 @@ export function StockScreenerResult({ initialResult, onOpenCompany }: StockScree
   };
 
   const handleAddWatchlist = async (row: ScreenerCandidateRow) => {
+    const ticker = row.nseSymbol ?? row.primaryTicker;
+    const exchange = row.nseSymbol ? 'NSE' : 'BSE';
     try {
-      const token = await ensureSignedSession().catch(() => '');
-      const res = await fetch('/api/watchlist', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          ticker: row.nseSymbol ?? row.primaryTicker,
-          name: row.name,
-          exchange: row.nseSymbol ? 'NSE' : 'BSE',
-          sector: row.sector ?? undefined,
-        }),
+      await addLocalWatchlistItem({
+        name: row.name,
+        ticker,
+        exchange,
       });
-      if (res.ok) {
-        setWatchlistAdded((prev) => ({ ...prev, [row.companyId]: true }));
+      setWatchlistAdded((prev) => ({ ...prev, [row.companyId]: true }));
+      const token = await ensureSignedSession().catch(() => '');
+      if (token) {
+        await fetch('/api/watchlist', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            company: {
+              ticker,
+              name: row.name,
+              exchange,
+              sector: row.sector ?? undefined,
+            },
+          }),
+        }).catch(() => null);
       }
     } catch {
       // ignore silently

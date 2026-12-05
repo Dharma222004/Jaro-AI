@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { ReportView } from '@/components/research/ReportView';
+import { getLocalReport } from '@/lib/local-db/store';
 import type { ResearchReport, ResearchSourceMeta } from '@/types/research';
 
 interface ReportData {
@@ -29,6 +30,23 @@ export default function HistoryDetailPage() {
     setLoading(true);
     setError('');
     try {
+      const localEntry = await getLocalReport(id).catch(() => null);
+      if (localEntry?.report) {
+        setData({
+          researchId: localEntry.id,
+          status: localEntry.status,
+          company: {
+            name: localEntry.companyName,
+            ticker: localEntry.ticker,
+            exchange: localEntry.exchange,
+          },
+          report: localEntry.report,
+          sources: localEntry.sources ?? [],
+          createdAt: localEntry.createdAt,
+        });
+        setLoading(false);
+        return;
+      }
       const res = await fetch(`/api/research/${id}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to load report');

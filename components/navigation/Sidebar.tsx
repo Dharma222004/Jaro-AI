@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { BookMarked, BrainCircuit, ChevronLeft, ChevronRight, Clock3, Menu, MessageSquarePlus, NotebookTabs, Plus, Search, X } from 'lucide-react';
+import { BookMarked, BrainCircuit, ChevronLeft, ChevronRight, Clock3, Menu, MessageSquarePlus, NotebookTabs, Search, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { JaroLogo } from '@/components/brand/JaroLogo';
 import { ThemeToggle } from '@/components/theme/ThemeToggle';
@@ -125,18 +125,11 @@ export function Sidebar() {
             role="dialog"
             tabIndex={-1}
           >
-            <div className="mobile-drawer-header">
-              <JaroLogo variant="compact" />
-              <button
-                aria-label="Close navigation"
-                className="mobile-drawer-close"
-                onClick={() => setMobileOpen(false)}
-                type="button"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <SidebarContent pathname={pathname} onNavigate={() => setMobileOpen(false)} />
+            <SidebarContent
+              pathname={pathname}
+              onNavigate={() => setMobileOpen(false)}
+              onCloseDrawer={() => setMobileOpen(false)}
+            />
           </aside>
         </div>
       )}
@@ -148,20 +141,32 @@ function SidebarContent({
   collapsed = false,
   onNavigate,
   onToggleCollapsed,
+  onCloseDrawer,
   pathname,
 }: {
   collapsed?: boolean;
   onNavigate?: () => void;
   onToggleCollapsed?: () => void;
+  onCloseDrawer?: () => void;
   pathname: string;
 }) {
   return (
     <div className="sidebar-content">
       <div>
         <div className={`sidebar-brand ${collapsed ? 'is-collapsed' : ''}`}>
-          <Link aria-label="Jaro AI home" className="brand-home-link" href="/">
+          <Link aria-label="Jaro AI home" className="brand-home-link" href="/" onClick={onNavigate}>
             <JaroLogo variant={collapsed ? 'compact' : 'sidebar'} />
           </Link>
+          {onCloseDrawer && (
+            <button
+              aria-label="Close navigation"
+              className="mobile-drawer-close"
+              onClick={onCloseDrawer}
+              type="button"
+            >
+              <X size={18} />
+            </button>
+          )}
           {!collapsed && onToggleCollapsed && (
             <button
               aria-controls="desktop-primary-navigation"

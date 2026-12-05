@@ -44,6 +44,13 @@ Thumbs.db
 *.log
 npm-debug.log*
 
+# Android build intermediates
+android/.gradle/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore
+
 # Type checking
 *.tsbuildinfo
 

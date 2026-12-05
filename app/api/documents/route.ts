@@ -9,7 +9,10 @@ import { ensurePathWithinDirectory, sanitizeStorageFilename } from '@/lib/securi
 import { recordSecurityAudit } from '@/lib/security/audit-logger';
 import { safePublicError } from '@/lib/security/redactor';
 
-const UPLOAD_DIR = process.env.DOCS_UPLOAD_DIR ?? path.join(process.cwd(), 'data', 'uploads');
+import os from 'node:os';
+
+const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT);
+const UPLOAD_DIR = process.env.DOCS_UPLOAD_DIR ?? (isServerless ? path.join(os.tmpdir(), 'jaro-uploads') : path.join(process.cwd(), 'data', 'uploads'));
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 const ALLOWED_TYPES = new Set([
   '.pdf', '.docx', '.doc', '.xlsx', '.xls',

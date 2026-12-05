@@ -23,6 +23,12 @@ export const metadata: Metadata = {
   keywords: ['stock research', 'Indian stocks', 'NSE', 'BSE', 'equity research', 'AI finance', 'institutional research'],
   authors: [{ name: 'Jaro AI' }],
   robots: 'noindex, nofollow',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Jaro AI',
+  },
   icons: {
     icon: '/jaro-institutional-logo-128.png',
     shortcut: '/jaro-institutional-logo-128.png',

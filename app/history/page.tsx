@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { STORAGE_KEY, CURRENT_KEY, type LocalConversation, relativeTime } from '@/components/chat/types';
+import { listLocalReports } from '@/lib/local-db/store';
 
 interface ServerReport {
   id: string;
@@ -51,19 +52,53 @@ export default function HistoryPage() {
   useEffect(() => {
     let cancelled = false;
     setReportsLoading(true);
-    fetch('/api/research/history')
-      .then((res) => res.json())
-      .then((data) => {
-        if (!cancelled && Array.isArray(data.history)) {
-          setReports(data.history);
+    (async () => {
+      const localReports = await listLocalReports().catch(() => []);
+      if (!cancelled && localReports.length > 0) {
+        setReports(
+          localReports.map((r) => ({
+            id: r.id,
+            companyName: r.companyName,
+            ticker: r.ticker,
+            exchange: r.exchange,
+            query: r.query,
+            status: r.status,
+            createdAt: r.createdAt,
+          })),
+        );
+      }
+      try {
+        const res = await fetch('/api/research/history', { cache: 'no-store' });
+        const data = await res.json();
+        const serverReports = Array.isArray(data.history) ? (data.history as ServerReport[]) : [];
+        if (!cancelled) {
+          const byId = new Map<string, ServerReport>();
+          for (const item of localReports) {
+            byId.set(item.id, {
+              id: item.id,
+              companyName: item.companyName,
+              ticker: item.ticker,
+              exchange: item.exchange,
+              query: item.query,
+              status: item.status,
+              createdAt: item.createdAt,
+            });
+          }
+          for (const item of serverReports) {
+            if (!byId.has(item.id)) byId.set(item.id, item);
+          }
+          setReports(
+            [...byId.values()].sort(
+              (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+            ),
+          );
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         console.warn('[History] Failed to fetch server reports:', err);
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setReportsLoading(false);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };

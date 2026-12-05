@@ -9765,7 +9765,7 @@ code, pre, kbd, samp, .font-mono,
 /* ── 5. User-Controlled Scroll: Minimal Circular Down-Arrow Button ──────── */
 .jump-to-latest {
   position: absolute !important;
-  bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)) !important;
+  bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px)) !important;
   left: 50% !important;
   right: auto !important;
   transform: translateX(-50%) !important;
@@ -11541,4 +11541,157 @@ code, pre, kbd, samp, .font-mono,
   color: #475569 !important;
   background: #f1f5f9 !important;
   border-color: #cbd5e1 !important;
+}
+
+/* ── 16. Mobile Shell: Unified Drawer Header, Safe Bottom Toggle & Full Light Mode ── */
+#mobile-navigation-drawer,
+.mobile-navigation-drawer {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain !important;
+  padding-bottom: 0 !important;
+}
+
+#mobile-navigation-drawer > div > div:first-child {
+  padding-right: 0 !important;
+}
+
+.mobile-navigation-drawer .sidebar-content {
+  min-height: 100% !important;
+  height: auto !important;
+  flex: 1 1 auto !important;
+  padding-bottom: 0.5rem !important;
+}
+
+.mobile-navigation-drawer .sidebar-brand {
+  justify-content: space-between !important;
+  padding: 0 0.75rem 0 0.85rem !important;
+}
+
+.mobile-drawer-close {
+  position: static !important;
+  margin-left: auto !important;
+  flex-shrink: 0 !important;
+  width: 34px !important;
+  height: 34px !important;
+  display: inline-grid !important;
+  place-items: center !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--border-default, #273548) !important;
+  background: var(--bg-elevated, #1c2838) !important;
+  color: var(--text-primary, #f8fafc) !important;
+  cursor: pointer !important;
+}
+
+.mobile-navigation-drawer .sidebar-footer {
+  padding: 0.9rem 0.9rem calc(2.4rem + env(safe-area-inset-bottom, 24px)) !important;
+  margin-bottom: 0.35rem !important;
+  flex-shrink: 0 !important;
+}
+
+[data-theme="light"] .composer-send:disabled,
+.light .composer-send:disabled {
+  background: #e2e8f0 !important;
+  color: #64748b !important;
+}
+
+[data-theme="light"] .research-assistant,
+.light .research-assistant {
+  background: #f8fafc !important;
+}
+
+[data-theme="light"] .sidebar-mobile-header,
+.light .sidebar-mobile-header {
+  background: rgba(255, 255, 255, 0.97) !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .mobile-brand-container .brand-wordmark,
+.light .mobile-brand-container .brand-wordmark,
+[data-theme="light"] .sidebar-brand .brand-wordmark,
+.light .sidebar-brand .brand-wordmark {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .mobile-brand-container .brand-wordmark-ai,
+.light .mobile-brand-container .brand-wordmark-ai,
+[data-theme="light"] .sidebar-brand .brand-wordmark-ai,
+.light .sidebar-brand .brand-wordmark-ai {
+  color: #2563eb !important;
+}
+
+[data-theme="light"] .brand-descriptor,
+.light .brand-descriptor {
+  color: #64748b !important;
+}
+
+[data-theme="light"] .mobile-menu-trigger,
+.light .mobile-menu-trigger,
+[data-theme="light"] .sidebar-mobile-header .theme-toggle,
+.light .sidebar-mobile-header .theme-toggle {
+  background: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .mobile-conversation-title-bar,
+.light .mobile-conversation-title-bar {
+  background: #f8fafc !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+  color: #334155 !important;
+}
+
+[data-theme="light"] .mobile-navigation-drawer,
+.light .mobile-navigation-drawer,
+[data-theme="light"] .sidebar-desktop,
+.light .sidebar-desktop {
+  background: #ffffff !important;
+  border-right: 1px solid #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .mobile-drawer-close,
+.light .mobile-drawer-close {
+  background: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .sidebar-brand,
+.light .sidebar-brand {
+  border-bottom: 1px solid #e2e8f0 !important;
+}
+
+[data-theme="light"] .sidebar-footer,
+.light .sidebar-footer {
+  border-top: 1px solid #e2e8f0 !important;
+  background: #ffffff !important;
+}
+
+[data-theme="light"] .nav-link,
+.light .nav-link {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .nav-link:hover,
+.light .nav-link:hover {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .nav-link.active,
+.light .nav-link.active {
+  color: #0284c7 !important;
+  background: rgba(37, 99, 235, 0.08) !important;
+}
+
+[data-theme="light"] .theme-toggle,
+.light .theme-toggle {
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+  background: #f8fafc !important;
 }
